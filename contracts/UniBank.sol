@@ -38,6 +38,12 @@ contract UniBank {
     
     // Deposit history for each user (each user can have multiple deposits)
     mapping(address => DepositHistory[]) private deposits;
+
+    // Family deposit records
+    mapping(uint256 => FamilyDeposit) private familyDeposits;
+
+    // ID assigned to the next family deposit
+    uint256 public nextFamilyDepositId;
     
     /**
      * @notice Structure to hold information about each deposit
@@ -48,6 +54,29 @@ contract UniBank {
         uint256 interestRateBPAtDeposit;   // Interest rate snapshot at deposit time
         uint256 maturityPeriodMinutes;     // Lock period in minutes before withdrawal allowed
         bool withdrawn;                    // Flag to prevent double withdrawals
+    }
+
+    // ============================================
+    // FAMILY DEPOSIT STRUCTURES
+    // ============================================
+
+    struct Contribution {
+        address contributor;
+        uint256 amount;
+        uint256 timestamp;
+    }
+
+    struct FamilyDeposit {
+        address holder;
+        uint256 totalAmount;
+        uint256 lockedTimestamp;
+        uint256 interestRateBPAtLock;
+        bool locked;
+        bool withdrawn;
+        address[] participants;
+        mapping(address => bool) isParticipant;
+        mapping(address => bool) canWithdraw;
+        Contribution[] contributions;
     }
     
     // ============================================
