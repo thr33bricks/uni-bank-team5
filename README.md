@@ -1,305 +1,112 @@
-# UniBank Smart Contract
+# UniBank: Family Deposit (Team 5)
 
-A simple educational banking smart contract for learning about deposits, withdrawals, interest rates, role-based access control, and reserve management.
+UniBank is a learning bank contract. Authorized users deposit ETH, wait at least 2 minutes and withdraw it with interest, which is paid from a reserve funded by the owner.
 
-## Key Concepts
+## Team members
+- Georgi Chaparov, GeorgeChaparov
+- Yordan Yordanov, thr33bricks
+- Filip Penev
 
-### Interest Rate System
-- Interest rates are set **per minute** in **basis points** (100 BP = 1%)
-- Each deposit captures a **snapshot** of the current interest rate
-- Changing the interest rate only affects **NEW** deposits
-- Example: 100 BP = 1% per minute
+Our extension is the **family deposit**: several people put ETH into one shared deposit, and it is paid out once, in full, with interest.
 
-### Reserve Management
-- The owner must add reserves to cover interest payments
-- Reserves are tracked separately from user deposits
-- Withdrawals will fail if reserves are insufficient
+## Roles
 
-### Role-Based Access Control
-- **Owner**: Can do everything (set by deployer)
-- **Administrator**: Can manage users and change interest rates
-- **Authorized User**: Can deposit and withdraw (must be whitelisted)
+| Role | Rights |
+|---|---|
+| Owner | Deploys the contract, turns the bank on and off, adds reserves, adds and removes admins, and has all admin rights |
+| Admin | Sets the interest rate, authorizes and removes users |
+| Authorized user | Makes personal deposits and can create or join family deposits |
+| Holder | The authorized user who created a family deposit. Manages its participants, their withdrawal permission and locks it |
+| Participant | Added by the holder. Can contribute before the lock and, if permitted, withdraw |
 
-### Deposit Lock Period
-- All deposits have a **2-minute maturity period**
-- Users cannot withdraw before maturity
+The owner and admins must also be authorized with `addAuthorizedUser` before they can deposit.
 
-## Testing Guide for Remix VM (Prague)
+## How a family deposit works
 
-### Step 1: Deploy the Contract
+1. The holder calls `createFamilyDeposit()`. Ids start at 0.
+2. The holder adds participants. A new participant can withdraw by default.
+3. The holder and participants call `depositToFamily(id)` with ETH. Each contribution is stored with address, amount and time.
+4. The holder calls `lockFamilyDeposit(id)`. The current rate is fixed, the 2-minute term starts and no more contributions are accepted.
+5. After the term, the holder or a permitted participant calls `withdrawFamily(id)`. The whole sum plus interest goes to the caller, once.
 
-1. Open [Remix IDE](https://remix.ethereum.org/)
-2. Create a new file `UniBank.sol` and paste the contract code
-3. Set compiler to **0.8.26**
-4. Select environment: **Remix VM (Prague)**
-5. Deploy the contract
-6. Note the deployed contract address
+Interest = `total × rate / 10000 × full minutes since the lock`. It keeps growing after maturity until withdrawal.
 
-### Step 2: Initial Setup (As Owner)
+Good to know:
+- There is no refund before the lock. If the holder never locks, the money stays in the contract.
+- A permitted participant receives the whole sum, including other people's contributions.
+- Removing a participant ends their access. Their history and contribution stay in the deposit.
+- The holder cannot be added as a participant, and participants cannot be changed after withdrawal.
+- Users must still be authorized to contribute or withdraw, and the bank must be active.
 
-The deployer account is automatically the owner.
+## Setup in Remix
 
-#### 2.1 Activate the Bank
-```solidity
-setBankStatus(true)
+1. Open [Remix](https://remix.ethereum.org/), create `UniBank.sol` and paste the contract.
+2. Compile with Solidity **0.8.26**.
+3. Select **Remix VM (Prague)**.
+4. Pick four accounts: **A** (owner), **B** (admin), **C** (holder), **D** (participant).
+5. Prepare the bank. After step 2, set **Value** back to 0.
+
+| # | Account | Call | Value |
+|---|---|---|---|
+| 1 | A | Deploy, then `setBankStatus(true)` | 0 |
+| 2 | A | `addReserves()` | 10 ETH |
+| 3 | A | `addAdmin(B)` | 0 |
+| 4 | B | `addAuthorizedUser(C)` and `addAuthorizedUser(D)` | 0 |
+| 5 | B | `setInterestRatePerMinuteBP(100)` | 0 |
+
+## Demonstration scenario
+
+| # | Account | Call | Value | Expected result |
+|---|---|---|---|---|
+| 1 | C | `createFamilyDeposit()` | 0 | Event `FamilyDepositCreated`, id 0 |
+| 2 | C | `addFamilyParticipant(0, D)` | 0 | Event `FamilyParticipantAdded` |
+| 3 | C | `depositToFamily(0)` | 1 ETH | Event `FamilyContributionMade`, index 0 |
+| 4 | D | `depositToFamily(0)` | 2 ETH | Event `FamilyContributionMade`, index 1 |
+| 5 | C | `getFamilyTotalPrincipal(0)` | 0 | `3000000000000000000` (3 ETH) |
+| 6 | C | `getFamilyAddressHistory(0, C)` | 0 | One contribution of 1 ETH and its time |
+| 7 | C | `lockFamilyDeposit(0)` | 0 | Event `FamilyDepositLocked`, rate 100 |
+| 8 | C | `removeFamilyParticipant(0, D)` | 0 | Event `FamilyParticipantRemoved` |
+| 9 | | Wait 2 minutes | | |
+| 10 | D | `withdrawFamily(0)` | 0 | **Refused:** `Not a family deposit member.` |
+| 11 | C | `withdrawFamily(0)` | 0 | **Success:** `FamilyWithdrawn`, principal 3 ETH, interest 0.06 ETH |
+| 12 | C | `withdrawFamily(0)` | 0 | **Refused:** `Family deposit already withdrawn.` |
+
+Run step 11 between 2 and 3 minutes after step 7. After 3 full minutes the interest is 0.09 ETH.
+
+## Key transactions
+
+**1. Successful withdrawal (step 11).** C receives 3.06 ETH (before gas). `getReserves()` drops from 10 ETH to `9940000000000000000` (9.94 ETH).
+
+**2. Refused: removed participant (step 10).** D contributed 2 ETH but was removed, so D cannot withdraw. The history still shows D's contribution.
+
+**3. Refused: second withdrawal (step 12).** The deposit is marked as withdrawn before the ETH is sent, so it cannot be paid twice.
+
+If the reserve is smaller than the interest, the withdrawal is refused with `Insufficient reserves to cover interest.` and nothing changes.
+
+## Personal deposits (base behavior, unchanged)
+
+| Call | Result |
+|---|---|
+| `deposit()` with ETH | New record with its own index and the current rate |
+| `previewInterest(user, index)` | Interest earned so far |
+| `withdrawDeposit(index)` | Allowed after 2 minutes, pays principal plus interest once |
+
+A later rate change does not affect existing deposits.
+
+## Family deposit functions
+
+| Who | Functions |
+|---|---|
+| Authorized user | `createFamilyDeposit` |
+| Holder | `addFamilyParticipant`, `removeFamilyParticipant`, `setFamilyWithdrawalPermission`, `lockFamilyDeposit` |
+| Holder or participant | `depositToFamily`, `withdrawFamily` |
+| Anyone (read only) | `getFamilyDepositCount`, `getFamilyDeposit`, `getFamilyTotalPrincipal`, `getFamilyContributionCount`, `getFamilyContribution`, `getFamilyAddressHistory`, `previewFamilyInterest`, `isFamilyParticipant`, `canFamilyParticipantWithdraw`, `getFamilyParticipants` |
+
+## Automated tests (optional)
+
+```bash
+npm install
+npx hardhat test
 ```
 
-#### 2.2 Set Initial Interest Rate
-Set to 100 BP (1% per minute):
-```solidity
-setInterestRatePerMinuteBP(100)
-```
-
-#### 2.3 Add Reserves
-Add sufficient ETH to cover interest payments:
-```solidity
-addReserves() // Send 10 ETH
-```
-Check reserves:
-```solidity
-getReserves() // Should return 10000000000000000000 (10 ETH in wei)
-```
-
-#### 2.4 Create an Administrator
-Switch to a different account in Remix, copy its address, then switch back to owner:
-```solidity
-addAdmin(0x...) // Paste admin address
-```
-Verify:
-```solidity
-admins(0x...) // Should return true
-```
-
-#### 2.5 Whitelist Users
-Add the owner and admin as authorized users:
-```solidity
-addAuthorizedUser(0x...) // Owner address
-addAuthorizedUser(0x...) // Admin address
-addAuthorizedUser(0x...) // Another test user
-```
-
-### Step 3: Test Deposits (As Authorized User)
-
-Switch to an authorized user account:
-
-#### 3.1 Make First Deposit
-```solidity
-deposit() // Send 1 ETH
-```
-Check event `DepositMade` - note the `depositIndex` (should be 0) and `rateBP` (should be 100)
-
-#### 3.2 View Deposit Details
-```solidity
-getUserDepositsCount(0x...) // Your address, should return 1
-getDeposit(0x..., 0) // Your address and depositIndex 0
-```
-
-### Step 4: Test Admin Functions
-
-Switch to the admin account:
-
-#### 4.1 Change Interest Rate
-```solidity
-setInterestRatePerMinuteBP(200) // Change to 2% per minute
-```
-Check event `InterestRateChanged` - old rate should be 100, new rate 200
-
-#### 4.2 Whitelist a New User
-```solidity
-addAuthorizedUser(0x...) // New user address
-```
-
-#### 4.3 Remove a User
-```solidity
-removeAuthorizedUser(0x...) // Some user address
-```
-
-### Step 5: Test Multiple Deposits with Different Rates
-
-Switch to an authorized user:
-
-#### 5.1 Make Second Deposit (at new rate)
-```solidity
-deposit() // Send 1 ETH
-```
-This deposit should capture the NEW rate (200 BP = 2% per minute)
-
-Verify:
-```solidity
-getDeposit(0x..., 1) // depositIndex 1, should show interestRateBPAtDeposit = 200
-```
-
-### Step 6: Test Interest Calculation Preview
-
-While waiting for maturity, preview the interest:
-```solidity
-previewInterest(0x..., 0) // Your address, depositIndex 0
-previewInterest(0x..., 1) // Your address, depositIndex 1
-```
-
-The second deposit should accrue interest at double the rate of the first!
-
-### Step 7: Wait for Maturity
-
-**IMPORTANT**: In Remix VM, you need to wait 2 minutes OR manipulate time.
-
-To test immediately, you can:
-1. Wait 2 minutes in real time
-2. Use Remix's time manipulation (if available)
-3. For educational purposes, temporarily change `DEPOSIT_LOCK_MINUTES` to `0` in the contract
-
-### Step 8: Test Withdrawals
-
-After 2 minutes have passed:
-
-#### 8.1 Withdraw First Deposit (at old rate)
-```solidity
-withdrawDeposit(0) // depositIndex 0
-```
-Check event `WithdrawalMade`:
-- `principal` should be your deposit amount
-- `interest` should be calculated at 1% per minute
-- You receive `principal + interest`
-
-Verify reserves decreased:
-```solidity
-getReserves() // Should be less than before
-```
-
-#### 8.2 Withdraw Second Deposit (at new rate)
-```solidity
-withdrawDeposit(1) // depositIndex 1
-```
-The interest should be approximately **double** the first deposit (2% vs 1% per minute)
-
-### Step 9: Test Insufficient Reserves Scenario
-
-To test the reserve protection:
-
-1. Make a large deposit (e.g., 50 ETH)
-2. Wait for some time to accrue significant interest
-3. Try to withdraw when reserves are insufficient
-
-Expected: Transaction should revert with "Insufficient reserves to cover interest."
-
-### Step 10: Test Admin Rights Revocation
-
-Switch to owner account:
-
-#### 10.1 Revoke Admin Rights
-```solidity
-revokeAdmin(0x...) // Admin address
-```
-
-#### 10.2 Verify Admin Can No Longer Perform Actions
-
-Switch to the former admin account and try:
-```solidity
-setInterestRatePerMinuteBP(300) // Should fail
-addAuthorizedUser(0x...) // Should fail
-```
-
-Both should revert with "Only owner or admin can execute this."
-
-### Step 11: Test Access Control
-
-#### 11.1 Test Unauthorized User Deposit
-Switch to an account that was NOT whitelisted:
-```solidity
-deposit() // Should fail with "User is not authorized."
-```
-
-#### 11.2 Test Bank Deactivation
-Switch to owner:
-```solidity
-setBankStatus(false)
-```
-
-Now try to deposit as an authorized user:
-```solidity
-deposit() // Should fail with "Bank is not active."
-```
-
-## Interest Calculation Example
-
-### Example 1: 1 ETH at 1% per minute for 5 minutes
-
-- Principal: 1 ETH = 1,000,000,000,000,000,000 wei
-- Rate: 100 BP = 1%
-- Time: 5 minutes
-- Interest per minute: 1 ETH × 100 / 10,000 = 0.01 ETH
-- Total interest: 0.01 ETH × 5 = 0.05 ETH
-- **Total payout: 1.05 ETH**
-
-### Example 2: 1 ETH at 2% per minute for 5 minutes
-
-- Principal: 1 ETH
-- Rate: 200 BP = 2%
-- Time: 5 minutes
-- Interest per minute: 1 ETH × 200 / 10,000 = 0.02 ETH
-- Total interest: 0.02 ETH × 5 = 0.1 ETH
-- **Total payout: 1.1 ETH**
-
-## Function Reference
-
-### Owner Functions
-- `setBankStatus(bool)` - Activate or deactivate the bank
-- `addReserves()` - Add ETH reserves to cover interest (payable)
-- `addAdmin(address)` - Grant admin rights
-- `revokeAdmin(address)` - Revoke admin rights
-
-### Owner or Admin Functions
-- `setInterestRatePerMinuteBP(uint256)` - Set interest rate for NEW deposits
-- `addAuthorizedUser(address)` - Whitelist a user
-- `removeAuthorizedUser(address)` - Remove a user from whitelist
-
-### User Functions
-- `deposit()` - Deposit ETH (payable, must be authorized)
-- `withdrawDeposit(uint256)` - Withdraw specific deposit with interest
-
-### View Functions
-- `getEthBalance()` - Get contract's total ETH balance
-- `getReserves()` - Get total reserves for interest
-- `getUserDepositsCount(address)` - Get number of deposits for a user
-- `getDeposit(address, uint256)` - Get deposit details
-- `previewInterest(address, uint256)` - Preview current interest for a deposit
-
-## Security Features
-
-1. **Checks-Effects-Interactions Pattern**: Prevents reentrancy attacks
-2. **Separate Reserve Accounting**: Reserves tracked separately from deposits
-3. **Role-Based Access Control**: Three-tier permission system
-4. **Deposit Maturity Lock**: Prevents premature withdrawals
-5. **Interest Rate Snapshot**: Each deposit locks in its rate
-6. **Overflow Protection**: Solidity 0.8+ built-in checks
-7. **No Direct Transfers**: `receive()` and `fallback()` reject accidental ETH
-
-## Common Issues
-
-### "User is not authorized"
-- The user must be whitelisted using `addAuthorizedUser()`
-
-### "Bank is not active"
-- Owner must call `setBankStatus(true)`
-
-### "Your deposit has not reached maturity"
-- Wait at least 2 minutes after depositing
-
-### "Insufficient reserves to cover interest"
-- Owner needs to add more reserves using `addReserves()`
-
-### "Deposit does not exist"
-- Check the deposit index using `getUserDepositsCount()`
-
-## Notes for Students
-
-- Interest is calculated using **integer math**, which rounds down
-- Time is measured in **whole minutes** (partial minutes don't count)
-- The interest rate is in **basis points**: 100 BP = 1%, 10 BP = 0.1%
-- Each user can have **multiple active deposits**
-- Each deposit remembers its own interest rate
-- The contract uses **wei** (1 ETH = 10^18 wei)
-
-## License
-
-MIT License - Educational purposes
+The extension does not change any base rule, so no expectations in the original tests were changed. We added tests for the family deposit.
