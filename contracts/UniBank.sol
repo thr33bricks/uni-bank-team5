@@ -94,7 +94,7 @@ contract UniBank {
     event DepositMade(address indexed account, uint256 indexed depositIndex, uint256 amount, uint256 rateBP, uint256 timestamp);
     event WithdrawalMade(address indexed account, uint256 indexed depositIndex, uint256 principal, uint256 interest, uint256 timestamp);
 
-    // Family deposit events (Team 5 extension)
+    // Family deposit events
     event FamilyDepositCreated(uint256 indexed id, address indexed holder);
     event FamilyParticipantAdded(uint256 indexed id, address indexed account);
     event FamilyParticipantRemoved(uint256 indexed id, address indexed account);
@@ -382,6 +382,42 @@ contract UniBank {
             }
         }
         emit FamilyParticipantRemoved(id, account);
+    }
+
+    /**
+     * @notice Contribute ETH to a family deposit
+     * @param id The family deposit id
+     * @dev The caller must be the holder or a participant of the deposit
+     * (the holder is implicitly a member) and bank-authorized (dual
+     * access). The deposit must exist and be neither locked nor
+     * withdrawn. The contribution is appended to the deposit's history
+     * and added to totalAmount.
+     */
+    function depositToFamily(uint256 id) external payable onlyIfBankActive onlyAuthorizedUser {
+        familyDepositExists(id);
+        FamilyDeposit storage fd = familyDeposits[id];
+        require(!fd.locked, "Family deposit is locked.");
+        require(!fd.withdrawn, "Family deposit is withdrawn.");
+        require(msg.value > 0, "Deposit amount must be greater than zero.");
+        require(
+            msg.sender == fd.holder || fd.isParticipant[msg.sender],
+            "Not a family deposit member."
+        );
+
+        fd.contributions.push(Contribution({
+            contributor: msg.sender,
+            amount: msg.value,
+            timestamp: block.timestamp
+        }));
+        fd.totalAmount += msg.value;
+
+        emit FamilyContributionMade(
+            id,
+            msg.sender,
+            fd.contributions.length - 1,
+            msg.value,
+            block.timestamp
+        );
     }
 
     // ============================================
