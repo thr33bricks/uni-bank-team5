@@ -325,6 +325,66 @@ contract UniBank {
     }
     
     // ============================================
+    // FAMILY DEPOSIT FUNCTIONS
+    // ============================================
+
+    /**
+     * @notice Create a new family (joint) deposit
+     * @dev Any bank-authorized user can create one and becomes its holder.
+     * The holder is implicitly a member and is not stored as a participant.
+     */
+    function createFamilyDeposit() external onlyIfBankActive onlyAuthorizedUser {
+        uint256 id = nextFamilyDepositId++;
+        FamilyDeposit storage fd = familyDeposits[id];
+        fd.holder = msg.sender;
+        emit FamilyDepositCreated(id, msg.sender);
+    }
+
+    /**
+     * @notice Add a participant to a family deposit
+     * @param id The family deposit id
+     * @param account Address to add as participant
+     * @dev Only the holder can add participants. A participant gains
+     * contribution rights and withdrawal rights after maturity
+     * (canWithdraw mirrors isParticipant).
+     */
+    function addFamilyParticipant(uint256 id, address account) external onlyHolder(id) {
+        require(account != address(0), "Invalid address.");
+        FamilyDeposit storage fd = familyDeposits[id];
+        require(!fd.isParticipant[account], "Already a participant.");
+        fd.isParticipant[account] = true;
+        fd.canWithdraw[account] = true;
+        fd.participants.push(account);
+        emit FamilyParticipantAdded(id, account);
+    }
+
+    /**
+     * @notice Remove a participant from a family deposit
+     * @param id The family deposit id
+     * @param account Address to remove
+     * @dev Only the holder can remove participants. Removal revokes access
+     * only: contribution records and totalAmount are preserved, and the
+     * address can be added again later.
+     */
+    function removeFamilyParticipant(uint256 id, address account) external onlyHolder(id) {
+        FamilyDeposit storage fd = familyDeposits[id];
+        require(fd.isParticipant[account], "Not a participant.");
+        fd.isParticipant[account] = false;
+        fd.canWithdraw[account] = false;
+        // Remove the address from the participant list (swap-and-pop);
+        // contribution history stays untouched
+        address[] storage list = fd.participants;
+        for (uint256 i = 0; i < list.length; i++) {
+            if (list[i] == account) {
+                list[i] = list[list.length - 1];
+                list.pop();
+                break;
+            }
+        }
+        emit FamilyParticipantRemoved(id, account);
+    }
+
+    // ============================================
     // VIEW FUNCTIONS
     // ============================================
     
