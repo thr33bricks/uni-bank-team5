@@ -93,6 +93,14 @@ contract UniBank {
     event UserRemoved(address indexed account);
     event DepositMade(address indexed account, uint256 indexed depositIndex, uint256 amount, uint256 rateBP, uint256 timestamp);
     event WithdrawalMade(address indexed account, uint256 indexed depositIndex, uint256 principal, uint256 interest, uint256 timestamp);
+
+    // Family deposit events (Team 5 extension)
+    event FamilyDepositCreated(uint256 indexed id, address indexed holder);
+    event FamilyParticipantAdded(uint256 indexed id, address indexed account);
+    event FamilyParticipantRemoved(uint256 indexed id, address indexed account);
+    event FamilyContributionMade(uint256 indexed id, address indexed contributor, uint256 contributionIndex, uint256 amount, uint256 timestamp);
+    event FamilyDepositLocked(uint256 indexed id, uint256 rateBP, uint256 lockedAt, uint256 totalAmount);
+    event FamilyWithdrawn(uint256 indexed id, address indexed to, uint256 principal, uint256 interest, uint256 timestamp);
     
     // ============================================
     // MODIFIERS
@@ -135,6 +143,15 @@ contract UniBank {
      */
     modifier onlyIfBankActive() {
         require(active, "Bank is not active.");
+        _;
+    }
+    
+    /**
+     * @notice Restricts function access to the holder of a family deposit
+     * @param id The family deposit id
+     */
+    modifier onlyHolder(uint256 id) {
+        require(msg.sender == familyDeposits[id].holder, "Only holder can do this.");
         _;
     }
     
@@ -412,6 +429,15 @@ contract UniBank {
         uint256 interestPerMinute = (principal * rateBP) / 10000;
         uint256 interest = interestPerMinute * minutesElapsed;
         return interest;
+    }
+    
+    /**
+     * @notice Reverts if the family deposit does not exist
+     * @param id The family deposit id
+     * @dev A family deposit exists when its id is below the next assignable id
+     */
+    function familyDepositExists(uint256 id) internal view {
+        require(id < nextFamilyDepositId, "Family deposit does not exist.");
     }
     
     // ============================================
