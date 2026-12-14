@@ -420,6 +420,27 @@ contract UniBank {
         );
     }
 
+    /**
+     * @notice Lock a family deposit, fixing its interest rate and starting
+     * the shared term
+     * @param id The family deposit id
+     * @dev Only the holder can lock. The bank's current rate
+     * (interestRatePerMinuteBP) is snapshotted into interestRateBPAtLock,
+     * so later rate changes do not affect this deposit. The shared term
+     * (DEPOSIT_LOCK_MINUTES * 60) starts now; contributions are blocked
+     * while the deposit is locked.
+     */
+    function lockFamilyDeposit(uint256 id) external onlyHolder(id) {
+        FamilyDeposit storage fd = familyDeposits[id];
+        require(!fd.locked, "Family deposit already locked.");
+
+        fd.interestRateBPAtLock = interestRatePerMinuteBP;
+        fd.lockedTimestamp = block.timestamp;
+        fd.locked = true;
+
+        emit FamilyDepositLocked(id, fd.interestRateBPAtLock, fd.lockedTimestamp, fd.totalAmount);
+    }
+
     // ============================================
     // VIEW FUNCTIONS
     // ============================================
