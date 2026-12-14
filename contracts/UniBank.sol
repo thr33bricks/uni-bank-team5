@@ -441,6 +441,233 @@ contract UniBank {
         emit FamilyDepositLocked(id, fd.interestRateBPAtLock, fd.lockedTimestamp, fd.totalAmount);
     }
 
+    /**
+     * @notice Withdraw the entire family deposit with interest after maturity
+     * @param id The family deposit id
+     * @dev The caller must be the holder or a participant of the deposit
+     * (the holder is implicitly a member) and bank-authorized (dual
+     * access). The deposit must exist, be locked and matured
+     * (DEPOSIT_LOCK_MINUTES * 60 after lock). Interest accrues over full
+     * minutes since lock — partial minutes don't count — at the rate
+     * fixed at lock time, using the base calculateInterest. The payout
+     * (principal + interest) goes to the calling address in one payment.
+     * CEI order: the withdrawn flag and reserves are updated before the
+     * transfer, so a double withdrawal is impossible.
+     */
+    function withdrawFamily(uint256 id) external onlyIfBankActive onlyAuthorizedUser {
+        familyDepositExists(id);
+        FamilyDeposit storage fd = familyDeposits[id];
+        require(
+            msg.sender == fd.holder || fd.canWithdraw[msg.sender],
+            "Not a family deposit member."
+        );
+        require(fd.locked, "Family deposit is not locked.");
+
+        // Check if the shared term has matured
+        uint256 maturityTime = fd.lockedTimestamp + (DEPOSIT_LOCK_MINUTES * 60);
+        require(block.timestamp >= maturityTime, "Family deposit has not reached maturity.");
+
+        require(!fd.withdrawn, "Family deposit already withdrawn.");
+
+        // Interest accrues over full minutes since lock (base semantics),
+        // at the rate fixed at lock time
+        uint256 elapsedMinutes = (block.timestamp - fd.lockedTimestamp) / 60;
+        uint256 interest = calculateInterest(
+            fd.totalAmount,
+            fd.interestRateBPAtLock,
+            elapsedMinutes
+        );
+
+        // Check reserves are sufficient to cover the interest
+        require(totalReserves >= interest, "Insufficient reserves to cover interest.");
+
+        uint256 principal = fd.totalAmount;
+        uint256 totalPayout = principal + interest;
+
+        // Check contract has sufficient balance
+        require(address(this).balance >= totalPayout, "Insufficient contract balance.");
+
+        // Effects: Mark as withdrawn and update reserves BEFORE transfer
+        fd.withdrawn = true;
+        totalReserves -= interest;
+
+        // Interaction: Transfer the entire payout to the calling address
+        (bool success, ) = payable(msg.sender).call{value: totalPayout}("");
+        require(success, "Transfer failed.");
+
+        emit FamilyWithdrawn(id, msg.sender, principal, interest, block.timestamp);
+    }
+
+    // ============================================
+    // FAMILY DEPOSIT VIEW FUNCTIONS
+    // ============================================
+
+    /**
+     * @notice Get the number of family deposits created
+     * @return Number of family deposits
+     */
+    function getFamilyDepositCount() external view returns (uint256) {
+        return nextFamilyDepositId;
+    }
+
+    /**
+     * @notice Get details of a family deposit
+     * @param id The family deposit id
+     * @return holder Address of the deposit holder
+     * @return totalAmount Total contributed amount (principal)
+     * @return interestRateBPAtLock Interest rate fixed at lock (0 before lock)
+     * @return lockedTimestamp When the deposit was locked (0 before lock)
+     * @return locked Whether the deposit is locked
+     * @return withdrawn Whether the deposit has been paid out
+     * @return contributionCount Number of contributions in the history
+     */
+    function getFamilyDeposit(uint256 id)
+        external
+        view
+        returns (
+            address holder,
+            uint256 totalAmount,
+            uint256 interestRateBPAtLock,
+            uint256 lockedTimestamp,
+            bool locked,
+            bool withdrawn,
+            uint256 contributionCount
+        )
+    {
+        familyDepositExists(id);
+        FamilyDeposit storage fd = familyDeposits[id];
+        return (
+            fd.holder,
+            fd.totalAmount,
+            fd.interestRateBPAtLock,
+            fd.lockedTimestamp,
+            fd.locked,
+            fd.withdrawn,
+            fd.contributions.length
+        );
+    }
+
+    /**
+     * @notice Get the total principal of a family deposit
+     * @param id The family deposit id
+     * @return Total principal (sum of all contributions) in wei
+     */
+    function getFamilyTotalPrincipal(uint256 id) external view returns (uint256) {
+        familyDepositExists(id);
+        return familyDeposits[id].totalAmount;
+    }
+
+    /**
+     * @notice Get the number of contributions in a family deposit's history
+     * @param id The family deposit id
+     * @return Number of contributions
+     */
+    function getFamilyContributionCount(uint256 id) external view returns (uint256) {
+        familyDepositExists(id);
+        return familyDeposits[id].contributions.length;
+    }
+
+    /**
+     * @notice Get a single contribution from a family deposit's history
+     * @param id The family deposit id
+     * @param index Index of the contribution
+     * @return contributor Address that contributed
+     * @return amount Contributed amount in wei
+     * @return timestamp When the contribution was made
+     */
+    function getFamilyContribution(uint256 id, uint256 index)
+        external
+        view
+        returns (address contributor, uint256 amount, uint256 timestamp)
+    {
+        familyDepositExists(id);
+        FamilyDeposit storage fd = familyDeposits[id];
+        require(index < fd.contributions.length, "Contribution does not exist.");
+        Contribution memory c = fd.contributions[index];
+        return (c.contributor, c.amount, c.timestamp);
+    }
+
+    /**
+     * @notice Get the contribution history of one address within a family deposit
+     * @param id The family deposit id
+     * @param account Address to filter the history by
+     * @return amounts Contributed amounts, in history order
+     * @return timestamps Contribution timestamps, in history order
+     * @dev Participant removal does not affect the history returned here
+     */
+    function getFamilyAddressHistory(uint256 id, address account)
+        external
+        view
+        returns (uint256[] memory amounts, uint256[] memory timestamps)
+    {
+        familyDepositExists(id);
+        FamilyDeposit storage fd = familyDeposits[id];
+        // Count matching contributions first, then fill the arrays
+        uint256 count = 0;
+        for (uint256 i = 0; i < fd.contributions.length; i++) {
+            if (fd.contributions[i].contributor == account) {
+                count++;
+            }
+        }
+        amounts = new uint256[](count);
+        timestamps = new uint256[](count);
+        uint256 j = 0;
+        for (uint256 i = 0; i < fd.contributions.length; i++) {
+            if (fd.contributions[i].contributor == account) {
+                amounts[j] = fd.contributions[i].amount;
+                timestamps[j] = fd.contributions[i].timestamp;
+                j++;
+            }
+        }
+    }
+
+    /**
+     * @notice Preview the interest a family deposit would pay if withdrawn now
+     * @param id The family deposit id
+     * @return Estimated interest in wei
+     * @dev Uses the same formula as withdrawFamily: the rate fixed at lock
+     * over full minutes since lock (partial minutes don't count). Returns 0
+     * before the deposit is locked; reverts after payout.
+     */
+    function previewFamilyInterest(uint256 id) external view returns (uint256) {
+        familyDepositExists(id);
+        FamilyDeposit storage fd = familyDeposits[id];
+        require(!fd.withdrawn, "Family deposit already withdrawn.");
+        if (!fd.locked) {
+            return 0;
+        }
+        uint256 elapsedMinutes = (block.timestamp - fd.lockedTimestamp) / 60;
+        return calculateInterest(
+            fd.totalAmount,
+            fd.interestRateBPAtLock,
+            elapsedMinutes
+        );
+    }
+
+    /**
+     * @notice Check whether an address is a participant of a family deposit
+     * @param id The family deposit id
+     * @param account Address to check
+     * @return True if the address is a participant
+     * @dev The holder is implicitly a member but is not stored as a
+     * participant, so this returns false for the holder
+     */
+    function isFamilyParticipant(uint256 id, address account) external view returns (bool) {
+        familyDepositExists(id);
+        return familyDeposits[id].isParticipant[account];
+    }
+
+    /**
+     * @notice Get the current participant list of a family deposit
+     * @param id The family deposit id
+     * @return Copy of the current participant addresses
+     * @dev The holder is not included (implicitly a member)
+     */
+    function getFamilyParticipants(uint256 id) external view returns (address[] memory) {
+        familyDepositExists(id);
+        return familyDeposits[id].participants;
+    }
+
     // ============================================
     // VIEW FUNCTIONS
     // ============================================
