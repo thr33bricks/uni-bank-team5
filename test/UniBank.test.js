@@ -570,23 +570,18 @@ describe("UniBank Contract - Complete Test Suite", function () {
     });
   });
 
-  // ==========================================================================
-  // 👨‍👩‍👧 Family Deposit — Team 5 extension (Stage 7)
-  // ==========================================================================
+  // Family deposit (Team 5)
 
-  describe("👨‍👩‍👧 Family Deposit — Team 5", function () {
-    // Setup per test (existing pattern): activate bank, 1% per minute,
-    // 100 ETH reserves, user1 and user2 whitelisted
+  describe("Family deposit", function () {
     beforeEach(async function () {
       await uniBank.setBankStatus(true);
-      await uniBank.setInterestRatePerMinuteBP(100); // 1% per minute
+      await uniBank.setInterestRatePerMinuteBP(100);
       await uniBank.addReserves({ value: toWei(100) });
       await uniBank.addAuthorizedUser(user1.address);
       await uniBank.addAuthorizedUser(user2.address);
     });
 
-    // Helper: family deposit #0 — user1 (holder) + user2 (participant),
-    // funded with 1 + 2 ETH (total principal 3 ETH), not locked
+    // user1 is the holder, user2 joins, they put in 1 + 2 ETH
     const createFamilyDepositWithContributions = async function () {
       await uniBank.connect(user1).createFamilyDeposit();
       await uniBank.connect(user1).addFamilyParticipant(0, user2.address);
@@ -594,21 +589,18 @@ describe("UniBank Contract - Complete Test Suite", function () {
       await uniBank.connect(user2).depositToFamily(0, { value: toWei(2) });
     };
 
-    describe("✅ Acceptance Criteria (mandatory)", function () {
+    describe("Examples from the assignment", function () {
       it("Should pay exactly 3.06 ETH for 1 + 2 ETH at 100 BP after 2 full minutes", async function () {
-        // user1 (holder) creates the family deposit; user2 joins as participant
         const createTx = await uniBank.connect(user1).createFamilyDeposit();
         await expect(createTx)
           .to.emit(uniBank, "FamilyDepositCreated")
           .withArgs(0, user1.address);
         await uniBank.connect(user1).addFamilyParticipant(0, user2.address);
 
-        // user1 contributes 1 ETH, user2 contributes 2 ETH
         await uniBank.connect(user1).depositToFamily(0, { value: toWei(1) });
         await uniBank.connect(user2).depositToFamily(0, { value: toWei(2) });
         expect(await uniBank.getFamilyTotalPrincipal(0)).to.equal(toWei(3));
 
-        // Holder locks at 100 BP — rate fixed, shared 2-minute term starts
         const lockTx = await uniBank.connect(user1).lockFamilyDeposit(0);
         const lockReceipt = await lockTx.wait();
         const lockBlock = await ethers.provider.getBlock(lockReceipt.blockNumber);
@@ -616,55 +608,44 @@ describe("UniBank Contract - Complete Test Suite", function () {
           .to.emit(uniBank, "FamilyDepositLocked")
           .withArgs(0, 100, lockBlock.timestamp, toWei(3));
 
-        // Wait 2 full minutes
         await time.increase(120);
 
-        // Holder withdraws the entire deposit
         const reservesBefore = await uniBank.totalReserves();
         const balanceBefore = await ethers.provider.getBalance(user1.address);
         const tx = await uniBank.connect(user1).withdrawFamily(0);
         const receipt = await tx.wait();
         const block = await ethers.provider.getBlock(receipt.blockNumber);
+        // add the gas back to see the exact payout
         const gas = receipt.gasUsed * receipt.gasPrice;
         const balanceAfter = await ethers.provider.getBalance(user1.address);
         const received = balanceAfter - balanceBefore + gas;
 
-        // Exactly 3 ETH principal + 0.06 ETH interest = 3.06 ETH
         expect(received).to.equal(toWei("3.06"));
 
-        // Reserves decreased by exactly the interest (0.06 ETH)
         expect(await uniBank.totalReserves()).to.equal(reservesBefore - toWei("0.06"));
 
-        // Event values are correct
         await expect(tx)
           .to.emit(uniBank, "FamilyWithdrawn")
           .withArgs(0, user1.address, toWei(3), toWei("0.06"), block.timestamp);
-
-        console.log("    ✅ Acceptance A: received exactly 3.06 ETH (1 + 2 + 0.06 interest)");
       });
 
       it("Should revert withdrawal by a removed participant", async function () {
         await createFamilyDepositWithContributions();
         await uniBank.connect(user1).lockFamilyDeposit(0);
-        await time.increase(120); // deposit is matured
+        await time.increase(120);
 
-        // Holder removes user2 from the participant list
         await uniBank.connect(user1).removeFamilyParticipant(0, user2.address);
         expect(await uniBank.isFamilyParticipant(0, user2.address)).to.equal(false);
 
-        // The removed participant can no longer withdraw
         await expect(uniBank.connect(user2).withdrawFamily(0))
           .to.be.revertedWith("Not a family deposit member.");
 
-        // The deposit stays intact for the holder — history preserved
         await expect(uniBank.connect(user1).withdrawFamily(0))
           .to.emit(uniBank, "FamilyWithdrawn");
-
-        console.log("    ✅ Acceptance B: removed participant blocked, holder still paid");
       });
     });
 
-    describe("🏦 Family Deposit Creation and Access", function () {
+    describe("Creating", function () {
       it("Should let an authorized user create a family deposit and become holder", async function () {
         expect(await uniBank.getFamilyDepositCount()).to.equal(0);
 
@@ -684,10 +665,7 @@ describe("UniBank Contract - Complete Test Suite", function () {
         expect(withdrawn).to.equal(false);
         expect(count).to.equal(0);
 
-        // Holder is an implicit member but not stored as a participant
         expect(await uniBank.isFamilyParticipant(0, user1.address)).to.equal(false);
-
-        console.log("    ✅ Family deposit created, holder = user1");
       });
 
       it("Should assign increasing ids to multiple deposits", async function () {
@@ -699,24 +677,21 @@ describe("UniBank Contract - Complete Test Suite", function () {
         const [holder1] = await uniBank.getFamilyDeposit(1);
         expect(holder0).to.equal(user1.address);
         expect(holder1).to.equal(user2.address);
-        console.log("    ✅ Ids increment: 0, 1");
       });
 
       it("Should not allow unauthorized user to create", async function () {
         await expect(uniBank.connect(unauthorized).createFamilyDeposit())
           .to.be.revertedWith("User is not authorized.");
-        console.log("    ✅ Unauthorized user cannot create");
       });
 
       it("Should not allow creation when bank is inactive", async function () {
         await uniBank.setBankStatus(false);
         await expect(uniBank.connect(user1).createFamilyDeposit())
           .to.be.revertedWith("Bank is not active.");
-        console.log("    ✅ Cannot create when bank inactive");
       });
     });
 
-    describe("👥 Participant Management", function () {
+    describe("Participants", function () {
       it("Should let the holder add a participant", async function () {
         await uniBank.connect(user1).createFamilyDeposit();
 
@@ -729,8 +704,6 @@ describe("UniBank Contract - Complete Test Suite", function () {
         const participants = await uniBank.getFamilyParticipants(0);
         expect(participants.length).to.equal(1);
         expect(participants[0]).to.equal(user2.address);
-
-        console.log("    ✅ Participant added by holder");
       });
 
       it("Should not allow non-holder to add or remove participants", async function () {
@@ -740,8 +713,6 @@ describe("UniBank Contract - Complete Test Suite", function () {
           .to.be.revertedWith("Only holder can do this.");
         await expect(uniBank.connect(user2).removeFamilyParticipant(0, user1.address))
           .to.be.revertedWith("Only holder can do this.");
-
-        console.log("    ✅ Non-holder cannot manage participants");
       });
 
       it("Should validate participant addresses", async function () {
@@ -753,14 +724,30 @@ describe("UniBank Contract - Complete Test Suite", function () {
         await uniBank.connect(user1).addFamilyParticipant(0, user2.address);
         await expect(uniBank.connect(user1).addFamilyParticipant(0, user2.address))
           .to.be.revertedWith("Already a participant.");
+      });
 
-        console.log("    ✅ Zero address and duplicates rejected");
+      it("Should not let the holder add themselves", async function () {
+        await uniBank.connect(user1).createFamilyDeposit();
+
+        await expect(uniBank.connect(user1).addFamilyParticipant(0, user1.address))
+          .to.be.revertedWith("Holder is already a member.");
+      });
+
+      it("Should not change participants after withdrawal", async function () {
+        await createFamilyDepositWithContributions();
+        await uniBank.connect(user1).lockFamilyDeposit(0);
+        await time.increase(120);
+        await uniBank.connect(user1).withdrawFamily(0);
+
+        await expect(uniBank.connect(user1).addFamilyParticipant(0, admin.address))
+          .to.be.revertedWith("Family deposit already withdrawn.");
+        await expect(uniBank.connect(user1).removeFamilyParticipant(0, user2.address))
+          .to.be.revertedWith("Family deposit already withdrawn.");
       });
 
       it("Should remove a participant and reject removing non-participants", async function () {
         await createFamilyDepositWithContributions();
 
-        // The holder cannot be removed — the holder is not a stored participant
         await expect(uniBank.connect(user1).removeFamilyParticipant(0, user1.address))
           .to.be.revertedWith("Not a participant.");
 
@@ -773,15 +760,12 @@ describe("UniBank Contract - Complete Test Suite", function () {
         const participants = await uniBank.getFamilyParticipants(0);
         expect(participants.length).to.equal(0);
 
-        // Removing a non-participant again reverts
         await expect(uniBank.connect(user1).removeFamilyParticipant(0, user2.address))
           .to.be.revertedWith("Not a participant.");
-
-        console.log("    ✅ Participant removed; list and flags updated");
       });
     });
 
-    describe("💵 Family Deposit Contributions", function () {
+    describe("Contributions", function () {
       it("Should record contributions from holder and participant with history", async function () {
         await uniBank.connect(user1).createFamilyDeposit();
         await uniBank.connect(user1).addFamilyParticipant(0, user2.address);
@@ -802,17 +786,13 @@ describe("UniBank Contract - Complete Test Suite", function () {
 
         expect(await uniBank.getFamilyTotalPrincipal(0)).to.equal(toWei(3));
         expect(await uniBank.getFamilyContributionCount(0)).to.equal(2);
-
-        console.log("    ✅ Contributions recorded with indices 0 and 1");
       });
 
       it("Should not allow non-member to contribute", async function () {
-        await uniBank.connect(user1).createFamilyDeposit(); // no participants added
+        await uniBank.connect(user1).createFamilyDeposit();
 
         await expect(uniBank.connect(user2).depositToFamily(0, { value: toWei(1) }))
           .to.be.revertedWith("Not a family deposit member.");
-
-        console.log("    ✅ Non-member cannot contribute");
       });
 
       it("Should not allow unauthorized user to contribute", async function () {
@@ -820,25 +800,20 @@ describe("UniBank Contract - Complete Test Suite", function () {
 
         await expect(uniBank.connect(unauthorized).depositToFamily(0, { value: toWei(1) }))
           .to.be.revertedWith("User is not authorized.");
-
-        console.log("    ✅ Unauthorized user cannot contribute");
       });
 
-      it("Should enforce dual access: participant removed from whitelist is blocked", async function () {
+      it("Should block a participant who is no longer authorized", async function () {
         await createFamilyDepositWithContributions();
 
         await uniBank.removeAuthorizedUser(user2.address);
 
         await expect(uniBank.connect(user2).depositToFamily(0, { value: toWei(1) }))
           .to.be.revertedWith("User is not authorized.");
-
-        console.log("    ✅ Bank whitelist still gates contributions");
       });
 
       it("Should revert contribution to a non-existent deposit", async function () {
         await expect(uniBank.connect(user1).depositToFamily(99, { value: toWei(1) }))
           .to.be.revertedWith("Family deposit does not exist.");
-        console.log("    ✅ Non-existent deposit reverts");
       });
 
       it("Should reject zero contribution amount", async function () {
@@ -846,8 +821,6 @@ describe("UniBank Contract - Complete Test Suite", function () {
 
         await expect(uniBank.connect(user1).depositToFamily(0, { value: 0 }))
           .to.be.revertedWith("Deposit amount must be greater than zero.");
-
-        console.log("    ✅ Zero contribution rejected");
       });
 
       it("Should not allow contribution after lock", async function () {
@@ -858,12 +831,10 @@ describe("UniBank Contract - Complete Test Suite", function () {
           .to.be.revertedWith("Family deposit is locked.");
         await expect(uniBank.connect(user2).depositToFamily(0, { value: toWei(1) }))
           .to.be.revertedWith("Family deposit is locked.");
-
-        console.log("    ✅ Contributions blocked after lock");
       });
     });
 
-    describe("🔒 Lock and Rate Fixing", function () {
+    describe("Locking", function () {
       it("Should fix the interest rate at lock time", async function () {
         await createFamilyDepositWithContributions();
 
@@ -880,8 +851,6 @@ describe("UniBank Contract - Complete Test Suite", function () {
         await expect(tx)
           .to.emit(uniBank, "FamilyDepositLocked")
           .withArgs(0, 100, block.timestamp, toWei(3));
-
-        console.log("    ✅ Rate fixed at lock: 100 BP");
       });
 
       it("Should not allow non-holder to lock", async function () {
@@ -889,8 +858,6 @@ describe("UniBank Contract - Complete Test Suite", function () {
 
         await expect(uniBank.connect(user2).lockFamilyDeposit(0))
           .to.be.revertedWith("Only holder can do this.");
-
-        console.log("    ✅ Only holder can lock");
       });
 
       it("Should not allow locking twice", async function () {
@@ -899,15 +866,12 @@ describe("UniBank Contract - Complete Test Suite", function () {
 
         await expect(uniBank.connect(user1).lockFamilyDeposit(0))
           .to.be.revertedWith("Family deposit already locked.");
-
-        console.log("    ✅ Double lock rejected");
       });
 
       it("Should use the rate from lock time when the bank rate changed after creation", async function () {
         await uniBank.connect(user1).createFamilyDeposit();
         await uniBank.connect(user1).depositToFamily(0, { value: toWei(3) });
 
-        // Bank rate changes between creation and lock: 100 -> 200 BP
         await uniBank.setInterestRatePerMinuteBP(200);
         await uniBank.connect(user1).lockFamilyDeposit(0);
 
@@ -919,44 +883,35 @@ describe("UniBank Contract - Complete Test Suite", function () {
         const receipt = await tx.wait();
         const block = await ethers.provider.getBlock(receipt.blockNumber);
 
-        // 3 ETH * 200 BP * 2 minutes = 0.12 ETH interest -> payout 3.12 ETH
         await expect(tx)
           .to.emit(uniBank, "FamilyWithdrawn")
           .withArgs(0, user1.address, toWei(3), toWei("0.12"), block.timestamp);
-
-        console.log("    ✅ Lock-time rate (200 BP) wins over creation-time rate");
       });
     });
 
-    describe("💸 Family Deposit Withdrawal", function () {
+    describe("Withdrawing", function () {
       it("Should not allow withdrawal before lock", async function () {
         await createFamilyDepositWithContributions();
 
         await expect(uniBank.connect(user1).withdrawFamily(0))
           .to.be.revertedWith("Family deposit is not locked.");
-
-        console.log("    ✅ Withdrawal before lock reverts");
       });
 
       it("Should not allow withdrawal before maturity", async function () {
         await createFamilyDepositWithContributions();
         await uniBank.connect(user1).lockFamilyDeposit(0);
 
-        // Each tx (even a reverting one) is mined in its own block and
-        // advances the chain clock by 1 s, so the attempt below runs at
-        // lockedAt + 119 — one second short of the 2-minute term.
+        // each transaction also moves the clock by 1 second
         await time.increase(118);
         await expect(uniBank.connect(user1).withdrawFamily(0))
           .to.be.revertedWith("Family deposit has not reached maturity.");
 
-        await time.increase(1); // now at or past maturity
+        await time.increase(1);
         await expect(uniBank.connect(user1).withdrawFamily(0))
           .to.emit(uniBank, "FamilyWithdrawn");
-
-        console.log("    ✅ Maturity boundary enforced at 2 full minutes");
       });
 
-      it("Should pay the caller — a participant withdrawing receives the funds", async function () {
+      it("Should pay the participant who withdraws", async function () {
         await createFamilyDepositWithContributions();
         await uniBank.connect(user1).lockFamilyDeposit(0);
         await time.increase(120);
@@ -968,10 +923,7 @@ describe("UniBank Contract - Complete Test Suite", function () {
         const balanceAfter = await ethers.provider.getBalance(user2.address);
         const received = balanceAfter - balanceBefore + gas;
 
-        // The entire 3.06 ETH lands on the caller's (participant's) balance
         expect(received).to.equal(toWei("3.06"));
-
-        console.log("    ✅ Participant withdrew; payout landed on caller's balance");
       });
 
       it("Should not allow non-member to withdraw", async function () {
@@ -980,14 +932,11 @@ describe("UniBank Contract - Complete Test Suite", function () {
         await uniBank.connect(user1).lockFamilyDeposit(0);
         await time.increase(120);
 
-        // user2 is authorized but was never added to this deposit
         await expect(uniBank.connect(user2).withdrawFamily(0))
           .to.be.revertedWith("Not a family deposit member.");
-
-        console.log("    ✅ Non-member cannot withdraw");
       });
 
-      it("Should not allow unauthorized member to withdraw (dual access)", async function () {
+      it("Should not allow unauthorized member to withdraw", async function () {
         await createFamilyDepositWithContributions();
         await uniBank.connect(user1).lockFamilyDeposit(0);
         await time.increase(120);
@@ -995,56 +944,44 @@ describe("UniBank Contract - Complete Test Suite", function () {
         await uniBank.removeAuthorizedUser(user2.address);
         await expect(uniBank.connect(user2).withdrawFamily(0))
           .to.be.revertedWith("User is not authorized.");
-
-        console.log("    ✅ Whitelist removal blocks withdrawal");
       });
 
-      it("Should block a second withdrawal (CEI — no double payout)", async function () {
+      it("Should block a second withdrawal", async function () {
         await createFamilyDepositWithContributions();
         await uniBank.connect(user1).lockFamilyDeposit(0);
         await time.increase(120);
 
         await uniBank.connect(user1).withdrawFamily(0);
 
-        // Reserves decreased exactly once: 100 - 0.06 = 99.94 ETH
         expect(await uniBank.totalReserves()).to.equal(toWei("99.94"));
 
-        // Second attempt reverts
         await expect(uniBank.connect(user1).withdrawFamily(0))
           .to.be.revertedWith("Family deposit already withdrawn.");
 
-        // State intact: withdrawn flag true, reserves unchanged by the failed attempt
         const [, , , , , withdrawn] = await uniBank.getFamilyDeposit(0);
         expect(withdrawn).to.equal(true);
         expect(await uniBank.totalReserves()).to.equal(toWei("99.94"));
 
-        // No further contributions and no preview after payout either.
-        // depositToFamily checks `locked` before `withdrawn` and `locked`
-        // is never reset, so the locked message fires after a payout.
         await expect(uniBank.connect(user1).depositToFamily(0, { value: toWei(1) }))
           .to.be.revertedWith("Family deposit is locked.");
         await expect(uniBank.previewFamilyInterest(0))
           .to.be.revertedWith("Family deposit already withdrawn.");
-
-        console.log("    ✅ One-time payout enforced (CEI)");
       });
 
       it("Should revert the whole operation when reserves are insufficient", async function () {
         await createFamilyDepositWithContributions();
         await uniBank.connect(user1).lockFamilyDeposit(0);
 
-        // 4000 minutes at 100 BP on 3 ETH -> 120 ETH interest > 100 ETH reserves
+        // interest would be 120 ETH, but the reserve is only 100
         await time.increase(4000 * 60);
 
         await expect(uniBank.connect(user1).withdrawFamily(0))
           .to.be.revertedWith("Insufficient reserves to cover interest.");
 
-        // Entire operation cancelled: nothing marked withdrawn, reserves untouched
         const [, , , , , withdrawn] = await uniBank.getFamilyDeposit(0);
         expect(withdrawn).to.equal(false);
         expect(await uniBank.totalReserves()).to.equal(toWei(100));
 
-        // Once reserves are topped up, the withdrawal succeeds
         await uniBank.addReserves({ value: toWei(50) });
         const tx = await uniBank.connect(user1).withdrawFamily(0);
         const receipt = await tx.wait();
@@ -1053,13 +990,10 @@ describe("UniBank Contract - Complete Test Suite", function () {
           .to.emit(uniBank, "FamilyWithdrawn")
           .withArgs(0, user1.address, toWei(3), toWei(120), block.timestamp);
 
-        // Reserves: 100 + 50 - 120 = 30 ETH
         expect(await uniBank.totalReserves()).to.equal(toWei(30));
-
-        console.log("    ✅ Insufficient reserves revert cleanly; retry after top-up pays 123 ETH");
       });
 
-      it("Should gate contribution and withdrawal when bank is inactive", async function () {
+      it("Should block deposit and withdrawal when bank is inactive", async function () {
         await createFamilyDepositWithContributions();
         await uniBank.connect(user1).lockFamilyDeposit(0);
         await time.increase(120);
@@ -1070,12 +1004,10 @@ describe("UniBank Contract - Complete Test Suite", function () {
           .to.be.revertedWith("Bank is not active.");
         await expect(uniBank.connect(user1).withdrawFamily(0))
           .to.be.revertedWith("Bank is not active.");
-
-        console.log("    ✅ Inactive bank blocks family contribution and withdrawal");
       });
     });
 
-    describe("🔍 Family Deposit View Functions", function () {
+    describe("Reading data", function () {
       it("Should revert views for a non-existent family deposit", async function () {
         await expect(uniBank.getFamilyDeposit(99))
           .to.be.revertedWith("Family deposit does not exist.");
@@ -1089,7 +1021,6 @@ describe("UniBank Contract - Complete Test Suite", function () {
           .to.be.revertedWith("Family deposit does not exist.");
         await expect(uniBank.getFamilyParticipants(99))
           .to.be.revertedWith("Family deposit does not exist.");
-        console.log("    ✅ All views gate on existence");
       });
 
       it("Should return contribution records and reject bad indices", async function () {
@@ -1105,16 +1036,12 @@ describe("UniBank Contract - Complete Test Suite", function () {
 
         await expect(uniBank.getFamilyContribution(0, 2))
           .to.be.revertedWith("Contribution does not exist.");
-
-        console.log("    ✅ Contribution history readable");
       });
 
       it("Should filter contribution history per address", async function () {
         await uniBank.connect(user1).createFamilyDeposit();
-        // Holder contributes twice
         await uniBank.connect(user1).depositToFamily(0, { value: toWei("0.6") });
         await uniBank.connect(user1).depositToFamily(0, { value: toWei("0.4") });
-        // Participant contributes once
         await uniBank.connect(user1).addFamilyParticipant(0, user2.address);
         await uniBank.connect(user2).depositToFamily(0, { value: toWei(2) });
 
@@ -1128,43 +1055,37 @@ describe("UniBank Contract - Complete Test Suite", function () {
         expect(participantHistory.amounts.length).to.equal(1);
         expect(participantHistory.amounts[0]).to.equal(toWei(2));
 
-        // An address with no contributions gets empty arrays
         const strangerHistory = await uniBank.getFamilyAddressHistory(0, admin.address);
         expect(strangerHistory.amounts.length).to.equal(0);
         expect(strangerHistory.timestamps.length).to.equal(0);
 
         expect(await uniBank.getFamilyTotalPrincipal(0)).to.equal(toWei(3));
-
-        console.log("    ✅ Per-address history filtering works");
       });
 
-      it("Should preview interest matching actual accrual over time", async function () {
-        await createFamilyDepositWithContributions(); // 3 ETH @ 100 BP
+      it("Should preview interest that grows each full minute", async function () {
+        await createFamilyDepositWithContributions();
 
-        // Before lock: no interest yet
         expect(await uniBank.previewFamilyInterest(0)).to.equal(0);
 
         await uniBank.connect(user1).lockFamilyDeposit(0);
 
-        await time.increase(60); // 1 full minute
+        await time.increase(60);
         expect(await uniBank.previewFamilyInterest(0)).to.equal(toWei("0.03"));
 
-        await time.increase(60); // 2 full minutes
+        await time.increase(60);
         expect(await uniBank.previewFamilyInterest(0)).to.equal(toWei("0.06"));
 
-        await time.increase(30); // 2.5 minutes — partial minute doesn't count
+        await time.increase(30);
         expect(await uniBank.previewFamilyInterest(0)).to.equal(toWei("0.06"));
 
-        await time.increase(150); // 5 full minutes total
+        await time.increase(150);
         expect(await uniBank.previewFamilyInterest(0)).to.equal(toWei("0.15"));
-
-        console.log("    ✅ Preview: 0 / 0.03 / 0.06 / 0.06 / 0.15 ETH");
       });
 
       it("Should pay exactly the previewed interest at withdrawal", async function () {
         await createFamilyDepositWithContributions();
         await uniBank.connect(user1).lockFamilyDeposit(0);
-        await time.increase(150); // 2.5 minutes -> 2 full minutes
+        await time.increase(150);
 
         const previewed = await uniBank.previewFamilyInterest(0);
         expect(previewed).to.equal(toWei("0.06"));
@@ -1176,73 +1097,54 @@ describe("UniBank Contract - Complete Test Suite", function () {
         await expect(tx)
           .to.emit(uniBank, "FamilyWithdrawn")
           .withArgs(0, user1.address, toWei(3), previewed, block.timestamp);
-
-        console.log("    ✅ Actual interest == previewed interest (0.06 ETH)");
       });
     });
 
-    describe("🧹 Participant Removal Preserves History", function () {
+    describe("History after removal", function () {
       it("Should keep contribution records after removal and allow re-adding", async function () {
-        await createFamilyDepositWithContributions(); // 1 + 2 ETH
+        await createFamilyDepositWithContributions();
 
         await uniBank.connect(user1).removeFamilyParticipant(0, user2.address);
 
-        // History untouched: records and total principal preserved
         expect(await uniBank.getFamilyContributionCount(0)).to.equal(2);
         expect(await uniBank.getFamilyTotalPrincipal(0)).to.equal(toWei(3));
         const [contributor, amount] = await uniBank.getFamilyContribution(0, 1);
         expect(contributor).to.equal(user2.address);
         expect(amount).to.equal(toWei(2));
 
-        // Per-address history of the removed participant is still there
         const history = await uniBank.getFamilyAddressHistory(0, user2.address);
         expect(history.amounts.length).to.equal(1);
 
-        // Re-adding the same address works
         await uniBank.connect(user1).addFamilyParticipant(0, user2.address);
         expect(await uniBank.isFamilyParticipant(0, user2.address)).to.equal(true);
 
-        // And the re-added participant can contribute again
         await uniBank.connect(user2).depositToFamily(0, { value: toWei(1) });
         expect(await uniBank.getFamilyContributionCount(0)).to.equal(3);
         expect(await uniBank.getFamilyTotalPrincipal(0)).to.equal(toWei(4));
-
-        console.log("    ✅ Removal revokes access only; history and re-adding work");
       });
     });
 
-    describe("🎯 Family Deposit Integration", function () {
+    describe("Full scenario", function () {
       it("Should handle the complete family deposit lifecycle", async function () {
-        // 1. user1 (holder) creates the family deposit
         await expect(uniBank.connect(user1).createFamilyDeposit())
           .to.emit(uniBank, "FamilyDepositCreated")
           .withArgs(0, user1.address);
         expect(await uniBank.getFamilyDepositCount()).to.equal(1);
-        console.log("    ✅ Step 1: Family deposit #0 created by user1");
 
-        // 2. user2 joins as participant
         await uniBank.connect(user1).addFamilyParticipant(0, user2.address);
         expect(await uniBank.isFamilyParticipant(0, user2.address)).to.equal(true);
-        console.log("    ✅ Step 2: Participant user2 added");
 
-        // 3. Contributions: 1 ETH (holder) + 2 ETH (participant)
         await uniBank.connect(user1).depositToFamily(0, { value: toWei(1) });
         await uniBank.connect(user2).depositToFamily(0, { value: toWei(2) });
         expect(await uniBank.getFamilyTotalPrincipal(0)).to.equal(toWei(3));
-        console.log("    ✅ Step 3: Contributions recorded: 1 + 2 = 3 ETH");
 
-        // 4. Holder locks at 100 BP — rate fixed, shared term starts
         await uniBank.connect(user1).lockFamilyDeposit(0);
         const [, , rateAtLock, , locked] = await uniBank.getFamilyDeposit(0);
         expect(rateAtLock).to.equal(100);
         expect(locked).to.equal(true);
-        console.log("    ✅ Step 4: Deposit locked at 100 BP");
 
-        // 5. Wait for the 2-minute term to mature
         await time.increase(120);
-        console.log("    ✅ Step 5: 2 full minutes passed — deposit matured");
 
-        // 6. Participant withdraws the entire deposit
         const reservesBefore = await uniBank.totalReserves();
         const balanceBefore = await ethers.provider.getBalance(user2.address);
         const tx = await uniBank.connect(user2).withdrawFamily(0);
@@ -1254,25 +1156,16 @@ describe("UniBank Contract - Complete Test Suite", function () {
         await expect(tx)
           .to.emit(uniBank, "FamilyWithdrawn")
           .withArgs(0, user2.address, toWei(3), toWei("0.06"), block.timestamp);
-        console.log("    ✅ Step 6: Participant withdrew exactly 3.06 ETH");
 
-        // 7. Reserves decreased by exactly the interest
         expect(await uniBank.totalReserves()).to.equal(reservesBefore - toWei("0.06"));
-        console.log("    ✅ Step 7: Reserves decreased by 0.06 ETH");
 
-        // 8. Repeat attempt is blocked
         await expect(uniBank.connect(user2).withdrawFamily(0))
           .to.be.revertedWith("Family deposit already withdrawn.");
-        console.log("    ✅ Step 8: Repeat withdrawal blocked");
 
-        // 9. Final state
         const [, totalAmount, , , , withdrawn, count] = await uniBank.getFamilyDeposit(0);
         expect(withdrawn).to.equal(true);
         expect(totalAmount).to.equal(toWei(3));
         expect(count).to.equal(2);
-        console.log("    ✅ Step 9: Final state consistent");
-
-        console.log("\n    🎉 Family deposit lifecycle complete!\n");
       });
     });
   });

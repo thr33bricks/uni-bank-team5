@@ -98,6 +98,7 @@ contract UniBank {
     event FamilyDepositCreated(uint256 indexed id, address indexed holder);
     event FamilyParticipantAdded(uint256 indexed id, address indexed account);
     event FamilyParticipantRemoved(uint256 indexed id, address indexed account);
+    event FamilyWithdrawalPermissionChanged(uint256 indexed id, address indexed account, bool allowed);
     event FamilyContributionMade(uint256 indexed id, address indexed contributor, uint256 contributionIndex, uint256 amount, uint256 timestamp);
     event FamilyDepositLocked(uint256 indexed id, uint256 rateBP, uint256 lockedAt, uint256 totalAmount);
     event FamilyWithdrawn(uint256 indexed id, address indexed to, uint256 principal, uint256 interest, uint256 timestamp);
@@ -345,17 +346,42 @@ contract UniBank {
      * @param id The family deposit id
      * @param account Address to add as participant
      * @dev Only the holder can add participants. A participant gains
-     * contribution rights and withdrawal rights after maturity
-     * (canWithdraw mirrors isParticipant).
+     * contribution rights and is granted withdrawal permission by default.
+     * The holder can change withdrawal permission independently later.
      */
     function addFamilyParticipant(uint256 id, address account) external onlyHolder(id) {
         require(account != address(0), "Invalid address.");
         FamilyDeposit storage fd = familyDeposits[id];
         require(!fd.isParticipant[account], "Already a participant.");
+        require(account != fd.holder, "Holder is already a member.");
+        require(!fd.withdrawn, "Family deposit already withdrawn.");
         fd.isParticipant[account] = true;
         fd.canWithdraw[account] = true;
         fd.participants.push(account);
         emit FamilyParticipantAdded(id, account);
+    }
+
+    /**
+     * @notice Set or revoke a participant's permission to withdraw
+     * @param id The family deposit id
+     * @param account Participant whose withdrawal permission is being changed
+     * @param allowed True to allow withdrawal, false to revoke it
+     * @dev This does not affect the participant's ability to contribute.
+     *      Only the holder can change this permission.
+     */
+    function setFamilyWithdrawalPermission(
+        uint256 id,
+        address account,
+        bool allowed
+    ) external onlyHolder(id) {
+        familyDepositExists(id);
+        FamilyDeposit storage fd = familyDeposits[id];
+
+        require(!fd.withdrawn, "Family deposit already withdrawn.");
+        require(fd.isParticipant[account], "Not a participant.");
+
+        fd.canWithdraw[account] = allowed;
+        emit FamilyWithdrawalPermissionChanged(id, account, allowed);
     }
 
     /**
@@ -369,6 +395,7 @@ contract UniBank {
     function removeFamilyParticipant(uint256 id, address account) external onlyHolder(id) {
         FamilyDeposit storage fd = familyDeposits[id];
         require(fd.isParticipant[account], "Not a participant.");
+        require(!fd.withdrawn, "Family deposit already withdrawn.");
         fd.isParticipant[account] = false;
         fd.canWithdraw[account] = false;
         // Remove the address from the participant list (swap-and-pop);
@@ -431,8 +458,11 @@ contract UniBank {
      * while the deposit is locked.
      */
     function lockFamilyDeposit(uint256 id) external onlyHolder(id) {
+        familyDepositExists(id);
         FamilyDeposit storage fd = familyDeposits[id];
         require(!fd.locked, "Family deposit already locked.");
+        require(!fd.withdrawn, "Family deposit already withdrawn.");
+        require(fd.totalAmount > 0, "Family deposit is empty.");
 
         fd.interestRateBPAtLock = interestRatePerMinuteBP;
         fd.lockedTimestamp = block.timestamp;
@@ -655,6 +685,21 @@ contract UniBank {
     function isFamilyParticipant(uint256 id, address account) external view returns (bool) {
         familyDepositExists(id);
         return familyDeposits[id].isParticipant[account];
+    }
+
+    /**
+     * @notice Check whether a participant currently has withdrawal permission
+     * @param id The family deposit id
+     * @param account Address to check
+     * @return True if the address is a participant and may withdraw
+     */
+    function canFamilyParticipantWithdraw(uint256 id, address account)
+        external
+        view
+        returns (bool)
+    {
+        familyDepositExists(id);
+        return familyDeposits[id].canWithdraw[account];
     }
 
     /**
